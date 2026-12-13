@@ -2,12 +2,25 @@
  * ATU-100_EXT_YAF 
  * Yet Another Firmware
  * by DG4SN
+ * 
+ * File:   main.c
+ * (Presumably) created around March 2022
+ *
+ * Modified 09-Sep-2026 2E0UMK
+ * Added display rotate on init.
+ *
+ * Modified 10-Sep-2026 2E0UMK
+ * Changed to Int Osc and disabled redundant clock settings.
+ * 
+ * Modified 06-Nov-2026 2E0UMK
+ * Tidy up to remove a warning.
+ * 
  */
 
 // PIC16F1938 Configuration Bit Settings
 
 // CONFIG1
-#pragma config FOSC = ECH       // Oscillator Selection (ECH, External Clock, High Power Mode (4-32 MHz): device clock supplied to CLKIN pin)
+#pragma config FOSC = INTOSC    // Internal OSC
 #pragma config WDTE = ON        // Watchdog Timer Enable (WDT enabled)
 #pragma config PWRTE = OFF      // Power-up Timer Enable (PWRT disabled)
 #pragma config MCLRE = ON       // MCLR Pin Function Select (MCLR/VPP pin function is MCLR)
@@ -15,8 +28,8 @@
 #pragma config CPD = OFF        // Data Memory Code Protection (Data memory code protection is disabled)
 #pragma config BOREN = ON       // Brown-out Reset Enable (Brown-out Reset enabled)
 #pragma config CLKOUTEN = OFF   // Clock Out Enable (CLKOUT function is disabled. I/O or oscillator function on the CLKOUT pin)
-#pragma config IESO = ON        // Internal/External Switchover (Internal/External Switchover mode is enabled)
-#pragma config FCMEN = ON       // Fail-Safe Clock Monitor Enable (Fail-Safe Clock Monitor is enabled)
+#pragma config IESO = OFF       // Internal/External Switchover (Internal/External Switchover mode is disabled)
+#pragma config FCMEN = OFF      // Fail-Safe Clock Monitor is uneccessary
 
 // CONFIG2
 #pragma config WRT = OFF        // Flash Memory Self-Write Protection (Write protection off)
@@ -36,9 +49,7 @@ static volatile uint8_t tick_count =0;
 
 void MAIN_Init(void)
 {
- 
-
-  
+   
   //Clock
   OSCCON = 0b01111010; // 16 MHz oscillator, Internal
 
@@ -47,45 +58,28 @@ void MAIN_Init(void)
   LATB = 0;
   LATC = 0;
 
-  
-  
-  
+     
+ // Timer 2
+ // set to 1ms = 1000Hz
+ // Fosc/4 = 4Mhz, Prescaler 1:16, Comp value 250,  Postscaler 1:1
    
- //Timer 2
- //set to 1ms = 1000Hz
- //Fosc/4 = 4Mhz, Prescaler 1:16, Comp value 250,  Postscaler 1:1
-   
- T2CONbits.T2CKPS = 2; //Prescaler 1:16
- T2CONbits.T2OUTPS = 0; //Postscaler 1:1
- PR2 = 250;            //Periode Register
+  T2CONbits.T2CKPS = 2;  // Prescaler 1:16
+  T2CONbits.T2OUTPS = 0; // Postscaler 1:1
+  PR2 = 250;             // Period Register
  
- PIE1bits.TMR2IE = 1;   //Timer 2 interrupt enable
- INTCONbits.PEIE = 1; // Enable Perpherial Interrupt
+  PIE1bits.TMR2IE = 1;   // Timer 2 interrupt enable
+  INTCONbits.PEIE = 1;   // Enable Peripheral Interrupt
  
- T2CONbits.TMR2ON = 1;  //Timer on
- INTCONbits.GIE = 1; // Enable Global Interrupt
+  T2CONbits.TMR2ON = 1;  // Timer on
+  INTCONbits.GIE = 1;    // Enable Global Interrupt
   
- 
- 
- 
-// Set watchdog  
-//  CLRWDT();
-//  WDTCONbits.WDTPS4 = 0;
-//  WDTCONbits.WDTPS3 = 1;
-//  WDTCONbits.WDTPS2 = 0; // 1 sec WDT
-//  WDTCONbits.WDTPS1 = 1;
-//  WDTCONbits.WDTPS0 = 0;
-//  CLRWDT();
-
-
   ANSELBbits.ANSELB = 0; // all as digital
   
-  CM1CON0bits.C1ON = 0; // Disable comparators
+  CM1CON0bits.C1ON = 0;  // Disable comparators
   CM2CON0bits.C2ON = 0;
 
-
-  
-  
+ 
+ 
 //  //  If we are using the auto button for an output for uart
 //  //  set B1 (auto) to an output
 //#ifdef DEBUG_UART 
@@ -121,22 +115,16 @@ void MAIN_Init(void)
   global.cap_relays =0;
   global.cap_sw =0;
 
-
   global.tune_stop_swr = 100; // SWR 1.10
   
-
   //Global Enable of Weak PullUp
   OPTION_REGbits.nWPUEN = 0;
- 
 
   
 //  WPUBbits.WPUB1 = 1; // PORTB1 Pull-up resistor
 //  WPUBbits.WPUB2 = 1; // PORTB2 Pull-up resistor
   
-  
-
-
-  
+ 
 }
 
 
@@ -180,13 +168,13 @@ void main(void)
 
   
   DELAY_ms(DISPLAY_INIT_DELAY);
-  DISP_Init(DISPLAY_I2C_ADDR, DISPLAY_ROTATE);
+  DISP_Init(DISPLAY_I2C_ADDR, (global.flags & FLAG_DISPLAY_ROTATE_MASK) != 0);
   DISP_Str(DISP_COL_CENTER,0,str_ATU100EXT,0);
   DISP_Str(DISP_COL_CENTER,1,str_YAF,0);
   DISP_Str(DISP_COL_CENTER,2,str_Version,0);
   
   #ifdef DEBUG_UART
-  UART_WriteStrLn("\n\rHello DG4SN");
+  UART_WriteStrLn("\n\rHello world!");
   #endif
 
   DELAY_ms(1500);
@@ -198,7 +186,7 @@ void main(void)
     //Load index 0 = startup value
   {
     tunemem_t tunemem;
-    EEPROM_Read((uint8_t) & ee_tunemem , &tunemem, sizeof (tunemem_t));
+    EEPROM_Read(EEPROM_ADDR(&ee_tunemem), &tunemem, sizeof (tunemem_t));
     UTILI_Set_LC_Relays(tunemem.relays);
   }
   

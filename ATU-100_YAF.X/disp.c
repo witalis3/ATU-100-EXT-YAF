@@ -1,16 +1,46 @@
-/**
+/*
+ * ATU-100_EXT_YAF 
+ * Yet Another Firmware
+ * Author (presumably): DG4SN
+ *
  * Display functions
- */
+ * File:   defines.h
+ * (Presumably) created around March 2022
+ *
+ * Modified 10-Sep-2026 2E0UMK
+ * Changed to Int Osc and disabled redundant clock settings.
+ * 
+ * Modified 12-Sep-2026 2E0UMK
+ * Added a function to draw a vertical line and a wrapper to scroll it
+ * back-and-forth like Larson Lights (for an OLED screen saver).
+ * 
+ * Modified 04-Oct-2026 2E0UMK
+ * Added functions to display large LCD font.
+ * 
+ * Modified 15-Oct-2026 2E0UMK
+ * Tidy up of redundant code, and comments.
+ * Reworked DISP_LCD to centre on the units.
+ * 
+ * Modified 01-Nov-2026 2E0UMK
+ * Jiggled the LCD clearing code so the MS digit doesn't flash.
+ * 
+ * Modified 05-Nov-2026 2E0UMK
+ * Modified DISP_LCD_WriteBitmap() to be a "sparse" write / erase.
+ * Should also be an efficiency improvement by sequential writes.
+ * 
+ * Modified 09-Nov-2026 2E0UMK
+ * Jiggled things to put the LCD in its own module.
+ * Added an I2C specific delay macro in an effort to half the data Tx time.
+ *
+ *
+*/
 
 #include "defines.h"
 #include "font5x8.h"
+#include "fontLCD.h"
 
-
-#define FONT_WIDTH    5       //5pixel (muliply by 2)
-#define FONT_SPACING (5+1)  //5pixel font + 1 pixel space  (muliply by 2)
-#define RES_X         128  //Display resolution
-#define RES_Y         64
-
+#define DELAY_I2C_CLOCKS 2
+#define DELAY_I2C_us() _delay((unsigned long)(DELAY_I2C_CLOCKS))
 
 uint8_t DISP_i2_addr;
 uint8_t DISP_rotate;
@@ -18,23 +48,23 @@ uint8_t DISP_rotate;
 void I2C_Start(void)
 {
   I2C_SCL_DIR = 1; //SCL=1
-  DELAY_5_us();
+  DELAY_I2C_us();
   I2C_SDA_DIR = 1; //SDA=1
-  DELAY_5_us();
+  DELAY_I2C_us();
   I2C_SDA_DIR = 0; //SDA=0
-  DELAY_5_us();
+  DELAY_I2C_us();
   I2C_SCL_DIR = 0; //SCL=0
-  DELAY_5_us();
+  DELAY_I2C_us();
 }
 
 void I2C_Stop(void)
 {
   I2C_SDA_DIR = 0; //SDA=0
-  DELAY_5_us();
+  DELAY_I2C_us();
   I2C_SCL_DIR = 1; //SCL=1
-  DELAY_5_us();
+  DELAY_I2C_us();
   I2C_SDA_DIR = 1; //SDA=1
-  DELAY_5_us();
+  DELAY_I2C_us();
 
 }
 
@@ -51,21 +81,21 @@ void I2C_Write(uint8_t value)
       I2C_SDA_DIR = 1;
     }
 
-    DELAY_5_us();
+    DELAY_I2C_us();
 
     I2C_SCL_DIR = 1;
-    DELAY_5_us();
+    DELAY_I2C_us();
     I2C_SCL_DIR = 0;
-    DELAY_5_us();
+    DELAY_I2C_us();
     value = (uint8_t) (value << 1);
   }
 
   I2C_SDA_DIR = 1; //ACK
-  DELAY_5_us();
+  DELAY_I2C_us();
   I2C_SCL_DIR = 1;
-  DELAY_5_us();
+  DELAY_I2C_us();
   I2C_SCL_DIR = 0;
-  DELAY_5_us();
+  DELAY_I2C_us();
 }
 
 void DISP_Command(uint8_t command)
@@ -171,9 +201,7 @@ void DISP_Init(uint8_t i2_addr, uint8_t rotate)
   //
   I2C_Write(0x2E); //  stop scrolling
   //
-  
-  
- 
+   
   if (DISP_rotate == TRUE)
   {
     I2C_Write(0xA0); //  segment re-map, A0 - normal, A1 - remapped
@@ -310,6 +338,7 @@ void DISP_Str(uint8_t col, uint8_t row, const char *str, uint8_t invert)
 
 }
 
+
 /**
  * Show power as x.xW when < 10W and xxW or xxxW if higher
  */
@@ -353,4 +382,76 @@ void DISP_SWR(uint8_t col, uint8_t row, int16_t centiSWR, uint8_t invert)
     str[1] = '.';
   }
   DISP_Str(col, row, str, invert);
+}
+
+/**
+ * @brief True streamed VLine drawing with zero repeated Start sequences.
+ */
+void DISP_DrawVLineFast(uint8_t x, uint8_t state)
+{
+    if (x >= RES_X) return;
+    uint8_t fill_byte = state ? 0xFF : 0x00;
+
+    for (uint8_t page = 0; page <= 7; page++)
+    {
+        // 1. Send page setup command sequence
+        I2C_Start();
+        I2C_Write(DISP_i2_addr);
+        I2C_Write(0x00);                // Command stream mode
+        I2C_Write(0xB0 + page);         // Page number
+        I2C_Write(x & 0x0F);            // Low nibble col
+        I2C_Write(0x10 + (x >> 4));     // High nibble col
+
+        // 2. Write pixel byte immediately without extra Start frame
+        I2C_Start();                    // Restart for Data
+        I2C_Write(DISP_i2_addr);
+        I2C_Write(0x40);                // Data mode (Co=0, D/C#=1)
+        I2C_Write(fill_byte);
+        I2C_Stop();                     // Close page write
+    }
+}
+
+/**
+ * @brief Renders a single step of the Larson scanner screensaver.
+ * @note 8-pixel wide bar moving at 4 pixels per step with zero-edge-hiccup.
+ */
+void DISP_RenderScreenSaver(void)
+{
+    static int16_t x_pos = 0;
+    static int8_t  dir = 4; // 4 pixels per tick step
+    
+    int16_t old_pos = x_pos;
+
+    if (dir > 0)
+    {
+        // MOVING RIGHT: Erase trailing (left), draw leading (right)
+        for (uint8_t i = 0; i < 4; i++)
+        {
+            DISP_DrawVLineFast((uint8_t)(old_pos + i), 0);
+            DISP_DrawVLineFast((uint8_t)(old_pos + 8 + i), 1);
+        }
+        
+        x_pos += 4;
+        if (x_pos >= 120)
+        {
+            x_pos = 120;
+            dir = -4; // Reverse direction for NEXT frame
+        }
+    }
+    else
+    {
+        // MOVING LEFT: Erase trailing (right), draw leading (left)
+        for (uint8_t i = 0; i < 4; i++)
+        {
+            DISP_DrawVLineFast((uint8_t)(old_pos + 7 - i), 0);
+            DISP_DrawVLineFast((uint8_t)(old_pos - 1 - i), 1);
+        }
+        
+        x_pos -= 4;
+        if (x_pos <= 0)
+        {
+            x_pos = 0;
+            dir = 4; // Reverse direction for NEXT frame
+        }
+    }
 }
